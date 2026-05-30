@@ -1,31 +1,29 @@
-const colors = {
-  reset: '\x1b[0m',
-  green: '\x1b[32m',
-  brightGreen: '\x1b[92m',
-  bgBlack: '\x1b[40m',
-  blue: '\x1b[34m',
-  brightBlue: '\x1b[94m',
-  red: '\x1b[31m',
-  yellow: '\x1b[33m',
-  cyan: '\x1b[36m'
-};
+const chalk = require('chalk');
+const { loadConfig } = require('../config/defaults');
+
+const config = loadConfig();
+if (!config.useColors) {
+  chalk.level = 0;
+}
 
 function hackerGreen(text) {
-  return `${colors.brightGreen}${colors.bgBlack}${text}${colors.reset}`;
+  if (config.hackerGreenMode) {
+    return chalk.bgBlack.greenBright(text);
+  }
+  return chalk.greenBright(text);
 }
 
 function colorizePath(pathStr) {
-  // Paths in blue
-  return `${colors.brightBlue}${pathStr}${colors.reset}`;
+  return chalk.blueBright(pathStr);
 }
 
 function errorMsg(text) {
-  return `${colors.red}${text}${colors.reset}`;
+  return chalk.red(text);
 }
 
 module.exports = {
-  colors,
   hackerGreen,
   colorizePath,
-  errorMsg
+  errorMsg,
+  chalk
 };

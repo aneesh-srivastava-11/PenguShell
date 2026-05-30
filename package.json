@@ -1,15 +1,39 @@
 {
   "name": "pengushell",
   "version": "1.0.0",
-  "main": "index.js",
+  "description": "A professional developer-grade Linux command compatibility layer for Windows PowerShell.",
+  "main": "src/index.js",
   "bin": {
     "pengushell": "bin/pengushell.js"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node tests/run.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": ""
+  "keywords": [
+    "cli",
+    "shell",
+    "powershell",
+    "windows",
+    "linux",
+    "compatibility",
+    "bash-on-windows"
+  ],
+  "author": "Developer",
+  "license": "MIT",
+  "engines": {
+    "node": ">=16.7.0"
+  },
+  "dependencies": {
+    "chalk": "^4.1.2",
+    "commander": "^11.1.0",
+    "ora": "^5.4.1",
+    "prompts": "^2.4.2",
+    "zod": "^3.23.8"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ]
 }

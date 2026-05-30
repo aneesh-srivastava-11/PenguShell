@@ -13,17 +13,20 @@ module.exports = {
   cd: {
     name: 'cd',
     execute({ args }) {
+      let target = args[0];
       try {
-        let target = args[0];
-        if (!target || target === '~') {
+        if (!target) {
           target = os.homedir();
+        } else if (target === '~') {
+          target = os.homedir();
+        } else if (target.startsWith('~/') || target.startsWith('~\\')) {
+          target = path.join(os.homedir(), target.slice(2));
         } else {
-          // Parse potential linux-style paths like /c/Users back to Windows format
           target = toWinStyle(target);
         }
         process.chdir(target);
       } catch (err) {
-        throw new Error(`cd: ${target}: No such file or directory`);
+        throw new Error(`cd: ${target || ''}: No such file or directory`);
       }
     }
   },
@@ -31,15 +34,19 @@ module.exports = {
   clear: {
     name: 'clear',
     execute() {
-      // Send standard terminal clear sequence
       process.stdout.write('\x1bc');
     }
   },
 
   echo: {
     name: 'echo',
-    execute({ args, stdout }) {
-      stdout.write(args.join(' ') + '\n');
+    execute({ args, flags, stdout }) {
+      const output = args.join(' ');
+      if (flags.n) {
+        stdout.write(output);
+      } else {
+        stdout.write(output + '\n');
+      }
     }
   },
 

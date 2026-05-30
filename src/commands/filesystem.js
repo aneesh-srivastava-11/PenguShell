@@ -1,76 +1,135 @@
 const fs = require('fs');
 const path = require('path');
+const readline = require('readline');
 const { toLinuxStyle, toWinStyle } = require('../utils/pathNormalizer');
-const { colorizePath, colors } = require('../utils/colors');
+const { colorizePath, chalk } = require('../utils/colors');
 
 function resolvePath(targetPath) {
   if (!targetPath) return process.cwd();
   return path.resolve(toWinStyle(targetPath));
 }
 
+function getUnixPermissions(stat) {
+  const isDir = stat.isDirectory();
+  let perms = isDir ? 'd' : '-';
+  
+  const mode = stat.mode;
+  perms += (mode & 0o400) ? 'r' : '-';
+  perms += (mode & 0o200) ? 'w' : '-';
+  perms += (mode & 0o100) ? 'x' : '-';
+  perms += (mode & 0o040) ? 'r' : '-';
+  perms += (mode & 0o020) ? 'w' : '-';
+  perms += (mode & 0o010) ? 'x' : '-';
+  perms += (mode & 0o004) ? 'r' : '-';
+  perms += (mode & 0o002) ? 'w' : '-';
+  perms += (mode & 0o001) ? 'x' : '-';
+  
+  return perms;
+}
+
 module.exports = {
   ls: {
     name: 'ls',
     execute({ args, flags, stdout }) {
-      const target = resolvePath(args[0]);
-      
-      if (!fs.existsSync(target)) {
-        throw new Error(`ls: cannot access '${args[0] || '.'}': No such file or directory`);
-      }
+      const targets = args.length > 0 ? args : ['.'];
+      const results = [];
 
-      const stat = fs.statSync(target);
-      if (!stat.isDirectory()) {
-         stdout.write(colorizePath(toLinuxStyle(target)) + '\n');
-         return;
-      }
-
-      let entries = fs.readdirSync(target);
-      if (!flags.a) {
-        entries = entries.filter(e => !e.startsWith('.'));
-      }
-
-      if (flags.l) {
-        for (const e of entries) {
-          const p = path.join(target, e);
-          const s = fs.statSync(p);
-          const isDir = s.isDirectory();
-          const typeChar = isDir ? 'd' : '-';
-          // Stub format for unix-like `ls -l`
-          const size = s.size.toString().padStart(8);
-          // Windows doesn't map perfectly to rwx, stubbing basic display
-          const perms = `${typeChar}rw-rw-rw-`; 
-          const nameColored = isDir ? colorizePath(e) : colors.brightGreen + e + colors.reset;
-          stdout.write(`${perms} 1 user group ${size} ${s.mtime.toLocaleString()} ${nameColored}\n`);
+      for (const arg of targets) {
+        const target = resolvePath(arg);
+        if (!fs.existsSync(target)) {
+          throw new Error(`ls: cannot access '${arg}': No such file or directory`);
         }
-      } else {
-        const coloredEntries = entries.map(e => {
-          const p = path.join(target, e);
-          const isDir = fs.statSync(p).isDirectory();
-          return isDir ? colorizePath(e) : colors.brightGreen + e + colors.reset;
-        });
-        stdout.write(coloredEntries.join('  ') + '\n');
+
+        const stat = fs.statSync(target);
+        if (!stat.isDirectory()) {
+          if (flags.l) {
+            const size = stat.size.toString().padStart(8);
+            const perms = getUnixPermissions(stat);
+            const nameColored = chalk.green(path.basename(target));
+            results.push(`${perms} 1 user group ${size} ${stat.mtime.toLocaleString()} ${nameColored}`);
+          } else {
+            results.push(chalk.green(path.basename(target)));
+          }
+          continue;
+        }
+
+        let entries = fs.readdirSync(target);
+        if (!flags.a) {
+          entries = entries.filter(e => !e.startsWith('.'));
+        }
+
+        const header = targets.length > 1 ? `${arg}:\n` : '';
+        const listOutput = [];
+
+        if (flags.l) {
+          for (const e of entries) {
+            const p = path.join(target, e);
+            let s;
+            try {
+              s = fs.statSync(p);
+            } catch (err) {
+              continue;
+            }
+            const isDir = s.isDirectory();
+            const size = s.size.toString().padStart(8);
+            const perms = getUnixPermissions(s); 
+            const nameColored = isDir ? colorizePath(e) : chalk.green(e);
+            listOutput.push(`${perms} 1 user group ${size} ${s.mtime.toLocaleString()} ${nameColored}`);
+          }
+        } else {
+          const coloredEntries = entries.map(e => {
+            const p = path.join(target, e);
+            let isDir = false;
+            try {
+              isDir = fs.statSync(p).isDirectory();
+            } catch (err) {}
+            return isDir ? colorizePath(e) : chalk.green(e);
+          });
+          listOutput.push(coloredEntries.join('  '));
+        }
+
+        results.push(header + listOutput.join('\n'));
       }
+
+      stdout.write(results.join('\n\n') + '\n');
     }
   },
 
   cat: {
     name: 'cat',
-    execute({ args, flags, stdout }) {
+    execute({ args, flags, stdin, stdout }) {
       if (args.length === 0) {
-         throw new Error(`cat: missing file operand`);
+        return new Promise((resolve) => {
+          const rl = readline.createInterface({
+            input: stdin,
+            crlfDelay: Infinity
+          });
+          let lineIdx = 1;
+          rl.on('line', (line) => {
+            if (flags.n) {
+              stdout.write(`  ${lineIdx++}  ${line}\n`);
+            } else {
+              stdout.write(line + '\n');
+            }
+          });
+          rl.on('close', () => {
+            resolve();
+          });
+        });
       }
+
       for (const f of args) {
         const target = resolvePath(f);
         if (!fs.existsSync(target)) {
           throw new Error(`cat: ${f}: No such file or directory`);
         }
         if (fs.statSync(target).isDirectory()) {
-            throw new Error(`cat: ${f}: Is a directory`);
+          throw new Error(`cat: ${f}: Is a directory`);
         }
         
         const content = fs.readFileSync(target, 'utf8');
         if (flags.n) {
-          const lines = content.split('\n');
+          const lines = content.split(/\r?\n/);
           lines.forEach((l, idx) => stdout.write(`  ${idx + 1}  ${l}\n`));
         } else {
           stdout.write(content + '\n');
@@ -85,7 +144,14 @@ module.exports = {
       if (args.length === 0) throw new Error(`mkdir: missing operand`);
       for (const target of args) {
         const fullPath = resolvePath(target);
-        fs.mkdirSync(fullPath, { recursive: !!flags.p });
+        try {
+          fs.mkdirSync(fullPath, { recursive: !!flags.p });
+        } catch (err) {
+          if (err.code === 'EEXIST' && flags.p) {
+            continue;
+          }
+          throw new Error(`mkdir: cannot create directory '${target}': ${err.message}`);
+        }
       }
     }
   },
@@ -97,17 +163,17 @@ module.exports = {
       for (const target of args) {
         const fullPath = resolvePath(target);
         if (!fs.existsSync(fullPath)) {
-            if (flags.f) continue;
-            throw new Error(`rm: cannot remove '${target}': No such file or directory`);
+          if (flags.f) continue;
+          throw new Error(`rm: cannot remove '${target}': No such file or directory`);
         }
         const st = fs.statSync(fullPath);
         if (st.isDirectory()) {
-            if (!flags.r && !flags.R) {
-                throw new Error(`rm: cannot remove '${target}': Is a directory`);
-            }
-            fs.rmSync(fullPath, { recursive: true, force: !!flags.f });
+          if (!flags.r && !flags.R) {
+            throw new Error(`rm: cannot remove '${target}': Is a directory`);
+          }
+          fs.rmSync(fullPath, { recursive: true, force: !!flags.f });
         } else {
-            fs.rmSync(fullPath, { force: !!flags.f });
+          fs.rmSync(fullPath, { force: !!flags.f });
         }
       }
     }
@@ -121,9 +187,17 @@ module.exports = {
         const fullPath = resolvePath(target);
         const time = new Date();
         try {
-          fs.utimesSync(fullPath, time, time);
+          if (fs.existsSync(fullPath)) {
+            fs.utimesSync(fullPath, time, time);
+          } else {
+            const parentDir = path.dirname(fullPath);
+            if (!fs.existsSync(parentDir)) {
+              throw new Error(`No such file or directory`);
+            }
+            fs.closeSync(fs.openSync(fullPath, 'w'));
+          }
         } catch (err) {
-          fs.closeSync(fs.openSync(fullPath, 'w'));
+          throw new Error(`touch: cannot touch '${target}': ${err.message}`);
         }
       }
     }
@@ -138,20 +212,21 @@ module.exports = {
       
       const isDestDir = fs.existsSync(dest) && fs.statSync(dest).isDirectory();
       if (sources.length > 1 && !isDestDir) {
-          throw new Error(`cp: target '${args[args.length - 1]}' is not a directory`);
+        throw new Error(`cp: target '${args[args.length - 1]}' is not a directory`);
       }
 
       for (const src of sources) {
         const srcPath = resolvePath(src);
         if (!fs.existsSync(srcPath)) {
-            throw new Error(`cp: cannot stat '${src}': No such file or directory`);
+          throw new Error(`cp: cannot stat '${src}': No such file or directory`);
         }
         const st = fs.statSync(srcPath);
+        const destPath = isDestDir ? path.join(dest, path.basename(srcPath)) : dest;
         if (st.isDirectory()) {
-            if (!flags.r && !flags.R) throw new Error(`cp: -r not specified; omitting directory '${src}'`);
-            fs.cpSync(srcPath, isDestDir ? path.join(dest, path.basename(srcPath)) : dest, { recursive: true });
+          if (!flags.r && !flags.R) throw new Error(`cp: -r not specified; omitting directory '${src}'`);
+          fs.cpSync(srcPath, destPath, { recursive: true });
         } else {
-            fs.copyFileSync(srcPath, isDestDir ? path.join(dest, path.basename(srcPath)) : dest);
+          fs.copyFileSync(srcPath, destPath);
         }
       }
     }
@@ -166,15 +241,25 @@ module.exports = {
 
       const isDestDir = fs.existsSync(dest) && fs.statSync(dest).isDirectory();
       if (sources.length > 1 && !isDestDir) {
-           throw new Error(`mv: target '${args[args.length - 1]}' is not a directory`);
+        throw new Error(`mv: target '${args[args.length - 1]}' is not a directory`);
       }
 
       for (const src of sources) {
-         const srcPath = resolvePath(src);
-         if (!fs.existsSync(srcPath)) {
-            throw new Error(`mv: cannot stat '${src}': No such file or directory`);
-         }
-         fs.renameSync(srcPath, isDestDir ? path.join(dest, path.basename(srcPath)) : dest);
+        const srcPath = resolvePath(src);
+        if (!fs.existsSync(srcPath)) {
+          throw new Error(`mv: cannot stat '${src}': No such file or directory`);
+        }
+        const destPath = isDestDir ? path.join(dest, path.basename(srcPath)) : dest;
+        try {
+          fs.renameSync(srcPath, destPath);
+        } catch (err) {
+          if (err.code === 'EXDEV') {
+            fs.cpSync(srcPath, destPath, { recursive: true });
+            fs.rmSync(srcPath, { recursive: true, force: true });
+          } else {
+            throw new Error(`mv: cannot move '${src}' to '${destPath}': ${err.message}`);
+          }
+        }
       }
     }
   }

@@ -3,26 +3,17 @@ const { PassThrough } = require('stream');
 const { spawn } = require('child_process');
 
 function runSystemFallback(parsedParams, stdin, stdout, stderr, isSingleCommand) {
-  return new Promise((resolve, reject) => {
-    // For single commands without pipe, use inherit to allow interactive TTY
+  return new Promise((resolve) => {
     const stdioOpt = isSingleCommand
-      ? [process.stdin, process.stdout, process.stderr]
-      : ['pipe', 'pipe', process.stderr];
+      ? ['inherit', 'inherit', 'inherit']
+      : ['pipe', 'pipe', 'inherit'];
 
-    let targetCmd = parsedParams.command;
-    let targetArgs = parsedParams.rawArgs;
-
-    if (process.platform === 'win32') {
-      targetArgs = ['/c', targetCmd, ...targetArgs];
-      targetCmd = process.env.comspec || 'cmd.exe';
-    }
-
-    const child = spawn(targetCmd, targetArgs, {
-      stdio: stdioOpt
+    const child = spawn(parsedParams.command, parsedParams.rawArgs, {
+      stdio: stdioOpt,
+      shell: true
     });
 
     if (!isSingleCommand) {
-      // Piping Mode
       if (stdin !== process.stdin && stdin) {
         stdin.pipe(child.stdin);
       }
@@ -30,20 +21,21 @@ function runSystemFallback(parsedParams, stdin, stdout, stderr, isSingleCommand)
       child.stdout.on('data', (data) => {
         stdout.write(data);
       });
-
-      child.stderr.on('data', (data) => {
-        stderr.write(data);
-      });
     }
 
     child.on('close', (code) => {
-      // we usually don't reject on non-zero, just resolve and let shell continue
+      if (!isSingleCommand && stdout !== process.stdout && typeof stdout.end === 'function') {
+        stdout.end();
+      }
       resolve(code);
     });
 
     child.on('error', (err) => {
       stderr.write(`pengushell: command not found: ${parsedParams.command}\n`);
-      resolve(1); // resolve rather than reject to avoid killing the shell REPL
+      if (!isSingleCommand && stdout !== process.stdout && typeof stdout.end === 'function') {
+        stdout.end();
+      }
+      resolve(1);
     });
   });
 }
@@ -51,7 +43,6 @@ function runSystemFallback(parsedParams, stdin, stdout, stderr, isSingleCommand)
 async function executePipeline(pipeline, processStdin, processStdout) {
   if (!pipeline || pipeline.length === 0) return;
 
-  // Single command execution
   if (pipeline.length === 1) {
     const parsedParams = pipeline[0];
     const cmd = getCommand(parsedParams.command);
@@ -61,48 +52,59 @@ async function executePipeline(pipeline, processStdin, processStdout) {
       return;
     }
 
-    try {
-      await cmd.execute({
-        args: parsedParams.args,
-        rawArgs: parsedParams.rawArgs,
-        flags: parsedParams.flags,
-        stdin: processStdin,
-        stdout: processStdout,
-        stderr: processStdout
-      });
-    } catch (e) {
-      throw e;
-    }
+    await cmd.execute({
+      args: parsedParams.args,
+      rawArgs: parsedParams.rawArgs,
+      flags: parsedParams.flags,
+      stdin: processStdin,
+      stdout: processStdout,
+      stderr: processStdout
+    });
     return;
   }
 
-  // Pipeline execution
-  let currentStdin = processStdin;
+  const streams = [processStdin];
+  for (let i = 0; i < pipeline.length - 1; i++) {
+    streams.push(new PassThrough());
+  }
+  streams.push(processStdout);
+
+  const promises = [];
   for (let i = 0; i < pipeline.length; i++) {
     const parsedParams = pipeline[i];
     const cmd = getCommand(parsedParams.command);
-    const isLast = i === pipeline.length - 1;
-    const currentStdout = isLast ? processStdout : new PassThrough();
+    const cmdStdin = streams[i];
+    const cmdStdout = streams[i + 1];
 
     if (!cmd) {
-      await runSystemFallback(parsedParams, currentStdin, currentStdout, processStdout, false);
+      promises.push(runSystemFallback(parsedParams, cmdStdin, cmdStdout, processStdout, false));
     } else {
-      try {
-        await cmd.execute({
-          args: parsedParams.args,
-          rawArgs: parsedParams.rawArgs,
-          flags: parsedParams.flags,
-          stdin: currentStdin,
-          stdout: currentStdout,
-          stderr: processStdout
-        });
-      } catch (e) {
-        throw e;
-      }
+      promises.push(
+        Promise.resolve()
+          .then(() => cmd.execute({
+            args: parsedParams.args,
+            rawArgs: parsedParams.rawArgs,
+            flags: parsedParams.flags,
+            stdin: cmdStdin,
+            stdout: cmdStdout,
+            stderr: processStdout
+          }))
+          .then(() => {
+            if (cmdStdout !== processStdout && typeof cmdStdout.end === 'function') {
+              cmdStdout.end();
+            }
+          })
+          .catch((err) => {
+            if (cmdStdout !== processStdout && typeof cmdStdout.end === 'function') {
+              cmdStdout.end();
+            }
+            throw err;
+          })
+      );
     }
-
-    currentStdin = currentStdout;
   }
+
+  await Promise.all(promises);
 }
 
 module.exports = { executePipeline };
